@@ -51,4 +51,4 @@ flowchart LR
 
 ## Design Language
 
-Both native apps implement **Direction B (*Rams Counterbalance*)**—a Swiss-precision editorial interface inspired by Dieter Rams' industrial instruments: warm Paper Light (`#F4F1EA`) and machined Carbon Dark (`#121315`), `1px` structural hairlines, tabular monospace numerals, and color reserved strictly for financial signal (Signal Vermilion for outflows/review, Ledger Green for inflows/verified, Warm Amber for direction).
+Both native apps implement the **Rams Counterbalance** design language—a Swiss-precision editorial interface inspired by Dieter Rams' industrial instruments: warm Paper Light (`#F4F1EA`) and machined Carbon Dark (`#121315`), `1px` structural hairlines, tabular monospace numerals, and color reserved strictly for financial signal (Signal Vermilion for outflows/review, Ledger Green for inflows/verified, Warm Amber for direction).
