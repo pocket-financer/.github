@@ -1,323 +1,273 @@
 # Revamping Pocket Financer: Global & Indian Multi-Channel Alert + Apple Pay Architecture
 
+## Codebase Ownership & Craft Mandate
+
+For the execution of this plan, **the coding agent acts as the end-to-end owner of all three repositories** ([`pocket-financer-intelligence`](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/AGENTS.md), [`pocket-financer-android`](file:///Users/toji/Projects/pocket-financer/pocket-financer-android/AGENTS.md), and [`pocket-financer-ios`](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/AGENTS.md)) with full responsibility for architectural coherence, UX polish, data migration safety, and **closing every small operational loop**—not merely wiring happy paths:
+
+1. **Preserve & Extend Radical Processing Transparency:** Keep every transparency surface that makes Pocket Financer special (`LiveEngineInspectorSheet` real-time decoded token stream on Android and stage progression on iOS, `"What Happened"` / `AlertProcessingDetailView` decision-trace timelines, hash-chained revisions, body-free tombstones on non-transactions, Android stage progress notifications, and iOS Live Activities / Dynamic Island via [`SyncLiveActivityManager.swift`](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/PocketFinancer/Services/SyncLiveActivityManager.swift))—extending them cleanly to cover **App Notifications**, **Apple Wallet taps**, and **Bank SMS**.
+2. **Close Every Unfinished Background & Notification Loop:**
+   - **Android Model Download System Notification (All Entry Points):** Right now, [`SettingsViewModel.kt`](file:///Users/toji/Projects/pocket-financer/pocket-financer-android/app/src/main/java/com/pocketfinancer/ui/settings/SettingsViewModel.kt#L390-L453) launches `modelDownloader.download(...)` inside `viewModelScope`, meaning manual downloads from Settings show no system progress notification and die if the ViewModel clears. We will unify **all** model downloads (`ONBOARDING`, `SETTINGS`, `UPGRADE`) behind a dedicated foreground `ModelDownloadService` posting live `%`, `MB / Total MB`, `MB/s`, `ETA`, and an inline **`Cancel`** action to a dedicated notification channel, surviving backgrounding and auto-loading safely on completion.
+   - **Self-Notification Loop Immunity:** `FinancialNotificationListenerService` ignores `sbn.packageName == context.packageName` at entry so Pocket Financer's own download, parsing, and daily-sync notifications can never feed back into the ingestion pipeline.
+   - **Global Zero-SMS Health State:** Completely decouple app readiness, Home status banners, and `Sync` controls from assuming SMS is used—when a global user leaves `Bank SMS` disabled, `READ_SMS` / `RECEIVE_SMS` are never requested, `SmsReceiver` stays inert, and zero `"Missing SMS permission"` warnings ever appear.
+
+---
+
 ## Goal Description
 
-Indian banks have begun dropping transactional SMS alerts for low-value UPI payments (e.g., `< ₹500`), while global users (US, UK, EU, Canada, Australia, Singapore) primarily receive real-time transaction confirmations via **app push notifications** (Google Wallet, Samsung Wallet, neobanks, traditional bank apps, P2P apps) and **Apple Pay / Wallet** rather than SMS.
+Indian banks have stopped sending transactional SMS alerts for low-value UPI payments (`< ₹500`), while global users (US, UK, EU, Canada, Australia, Singapore) receive transaction confirmations primarily via **app push notifications** (Google Wallet, Samsung Wallet, neobanks, traditional bank apps, P2P apps) and **Apple Pay** rather than SMS.
 
-This plan revamps Pocket Financer across all three repositories—[`pocket-financer-intelligence`](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/README.md), [`pocket-financer-android`](file:///Users/toji/Projects/pocket-financer/pocket-financer-android/README.md), and [`pocket-financer-ios`](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/README.md)—from an **India-centric SMS pipeline (`pocketfinancer.sms-pipeline/1`)** into a **global, multi-channel, 100% on-device financial alert & wallet pipeline (`pocketfinancer.alert-pipeline/2`)**, organized into two disciplined stages:
+This two-stage plan revamps Pocket Financer from an India-only SMS tracker (`pocketfinancer.sms-pipeline/1`) into a **global + Indian, 100% on-device financial tracker (`pocketfinancer.alert-pipeline/2`)**:
 
-- **Stage 1 (Core Revamp & Global Launch Readiness):**
-  1. **`pocket-financer-intelligence`**: Evolve shared contracts to `pocketfinancer.alert-pipeline/2` (structured `source_app + title + body` canonicalization, optional text-grounded `account` for digit-less notifications, app-context direction grounding for payment wallets, comma-decimal & global ISO-4217 currency expansion, **4-tier account resolution + deterministic cross-source enrichment**, and a 300+ vector synthetic global + Indian notification/SMS evaluation benchmark).
-  2. **`pocket-financer-android`**: Add a `:notifications` module (`NotificationListenerService` with a Play-Store-compliant app allowlist) **coexisting alongside `:sms`** (`READ_SMS` / `RECEIVE_SMS` retained for account-digit enrichment and backfill), add `Qwen3-0.6B Q4_K_M` (~380 MB) to halve onboarding download size, migrate Room `v9 → v10`, and add fast Manual `+` entry + 1-tap unassigned UPI account assignment.
-  3. **`pocket-financer-ios`**: Keep **Apple Foundation Models** as the sole zero-download SLM (preserving zero-network / zero-SPM invariants behind an extensible `AlertExtracting` protocol), add a deterministic **`ImportWalletTransactionIntent`** for **Apple Pay** NFC taps (zero LLM needed), upgrade [`ImportTransactionAlertIntent.swift`](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/PocketFinancer/Intents/ImportTransactionAlertIntent.swift) for **iOS 26 Shortcuts `Notification` triggers** (UPI apps, bank apps, online Apple Pay Wallet banners, Mail/Gmail) alongside SMS `Message` triggers, migrate SwiftData `V7 → V8`, and add fast Manual `+` entry.
-- **Stage 2 (Research-Grounded Global Notification Dataset & Custom Tiny SLM Fine-Tuning):**
-  1. Deep online format taxonomy across 40+ Indian & global payment/wallet/bank/email apps + local opt-in notification structure diagnostics.
-  2. Template-component-disjoint & unseen-app holdout synthetic corpus builder + model-agnostic QLoRA fine-tuning pipeline in `pocket-financer-intelligence` targeting a ~250–380 MB `Q4_K_M` GGUF artifact verified against both synthetic and real-device sanity cohorts.
+- **Stage 1 (Core Multi-Channel Revamp, UX Alignment & Both Native Apps):**
+  - **`Merchant` → `Counterparty` System-Wide Unification:** Align Android and iOS UI, domain models, search, Monthly Statement, and the 4-Field Tap-Word Grounded Editor with `pocket-financer-intelligence`'s canonical `Counterparty` terminology (accurately representing P2P transfers, salaries, refunds, and merchants alike).
+  - **Automatic Account Creation & Payment-App Account Fallback:** Remove the friction gate that forced every newly encountered account number into `Needs Review`. Auto-create accounts when grounded digits/VPAs appear (`HDFC ··4821`, `Visa ··1234`), and when a notification omits digits (such as 1:1 neobanks like `Monzo` or Indian UPI apps like `Google Pay` / `PhonePe`), record the **source app directly in the `Account` slot** (`Account = "Monzo"` or `Account = "Google Pay"`), automatically upgrading a generic payment-app account (`"Google Pay"`) to the exact bank/card account (`"HDFC ··4821"`) whenever a companion bank SMS/push/email alert pairs with it.
+  - **Preserve the 4-Field Tap-Word Grounded Editor ("the puzzle"):** Keep the exact `2×2` word-tapping Review & Edit flow (`Counterparty`, `Amount`, `Direction` + `Debit | Credit` switch, `Account`), adapted seamlessly for notifications by including `[<App Name>]` in the tappable evidence text so every field—including `Account`—remains word-selectable.
+  - **4-Signal Variable-Delay Cross-Source Deduplication:** Handle companion alerts (e.g., `Google Wallet + Bank Push` abroad, `Apple Pay + Bank Push/SMS`, or `GPay + Bank SMS/Email` in India) whether they arrive **2 seconds apart or 12+ hours apart** without blind fixed-timer false merges.
+  - **Android & iOS Native Implementations:** Add `:notifications` (`NotificationListenerService`) alongside optional disable-able `:sms` + `Qwen3-0.6B Q4_K_M` (~385 MB) on Android; add deterministic `ImportWalletTransactionIntent` (Apple Pay NFC taps) + iOS 26 `Notification` Shortcut support on Apple Foundation Models on iOS.
+- **Stage 2 (Deep Global Notification Dataset Research & Custom Tiny SLM Fine-Tuning):**
+  - Catalog notification formats & hard negatives across 40+ Indian and global financial apps, build a template-disjoint & unseen-app-holdout synthetic corpus (+ local encrypted real-trace sanity check), and run QLoRA fine-tuning in `pocket-financer-intelligence` for a compact ~200–380 MB GGUF model.
 
 ---
 
 ## User Review Required
 
 > [!IMPORTANT]
-> **How Missing Account Info Is Handled (Global 1:1 Neobanks vs. Multi-Account Indian UPI Apps)**
-> Your research highlighted the core product tension: **1:1 neobank/P2P notifications abroad** (Monzo, Revolut, Starling, Venmo, Cash App) omit account digits because the app *is* the account, whereas **Indian UPI notifications** (GPay, PhonePe, Paytm, BHIM, Cred) omit account digits even though one UPI app fronts **multiple bank accounts + RuPay credit cards**.
->
-> This plan solves both cleanly using a **4-Tier Account Resolution & Cross-Source Enrichment Hierarchy** (detailed in Architecture Overview below):
-> 1. **Tier 1 — Explicit Digits / VPA in Text (`suffix:` / `vpa:`):** Always wins whenever present (Chase/Amex card push, Google Wallet `Visa ••1234`, Indian Bank SMS/App/Gmail push `A/c XX4821` or `Card xx9012`).
-> 2. **Tier 2 — Apple Wallet Pass Alias (`wallet_pass:`):** Maps an Apple Pay card display name (`"Axis Magnus"`, `"Chase Sapphire"`) to an owned `Account` once on first tap—solving DPAN-vs-FPAN mismatches deterministically.
-> 3. **Tier 3 — Cross-Source Account Enrichment (`CrossSourceReconciler`):** When an Indian user pays via GPay (no account digits) *and* a companion Bank SMS (`≥ ₹500`), Bank App push, or Gmail alert (`< ₹500`) arrives within the reconciliation window carrying `XX4821`, Pocket Financer pairs them into **one single transaction**—taking the clean merchant name from GPay and the exact `Account` (`HDFC ··4821`) from the bank alert, with **zero duplicate Review spam and zero manual taps**.
-> 4. **Tier 4 — Per-App Account Policy (`AppAccountBindingPolicy`) when NO digits and NO companion bank alert arrive:**
->    - **Global 1:1 Apps (`SINGLE_BOUND_ACCOUNT`):** Pre-selected for known 1:1 neobanks/wallets (`Monzo`, `Revolut`, `Starling`, `N26`, `Wise`, `Venmo`, `Cash App`, `OneCard`). User links the app to an `Account` once in Review; all future digit-less alerts auto-save to that account (`0` taps).
->    - **Multi-Account Indian UPI Hubs (`UNASSIGNED_AUTO_LEDGER` default, user-switchable):** Pre-selected for multi-account hubs (`GPay`, `PhonePe`, `Paytm`, `BHIM`, `Cred`, `Amazon Pay`). Instead of guessing the wrong bank/credit card *or* blocking your Cash-Flow Heatmap in `Needs Review` on every ₹30 chai, verified digit-less UPI spends **auto-save directly to the Ledger with `account = Unassigned (via <App>)`**. Your **Cash-Flow Heatmap, Monthly Outflow/Inflow/Net, Top Merchants, and Timeline stay 100% automated with 0 taps**; late bank/Gmail alerts still auto-upgrade `Unassigned → HDFC ··4821` in place; and users can optionally tap an inline `Assign Account` pill (or switch the app's policy in Settings to `SINGLE_BOUND_ACCOUNT` if they only use one UPI bank, or `MULTI_ACCOUNT_REQUIRE_REVIEW` if they prefer strict pre-save review).
+> **Key Product & Architecture Decisions Locked In**
+> 1. **`Counterparty` & `Account` Semantics:** `Merchant` is renamed to **`Counterparty`** across every screen, receipt, filter, and editor on Android and iOS. Digit-less app notifications auto-save with the source app in the **`Account`** field (e.g., `Account: Monzo` or `Account: Google Pay`), never under `Counterparty`. If a companion bank alert with digits (`XX4821`) pairs with a `payment_app` (`Google Pay`) transaction, `Account` upgrades automatically to `HDFC ··4821` while retaining both raw alerts in the receipt's Local Evidence section.
+> 2. **Auto-Create Accounts (No Forced Review for New Accounts):** Valid `posted` alerts automatically create new `Account` + `AccountAlias` records on first sight. Alerts only enter `Needs Review` on genuine model uncertainty (`abstain`), malformed/ungrounded extraction, same-source duplicate suspicion, or ambiguous multi-hour delayed cross-source collisions.
+> 3. **4-Field Tap-Word Grounded Editor Retained:** The existing `2×2` tap-word grounded Review & Edit flow (`Counterparty`, `Amount`, `Direction`, `Account`) stays intact for both SMS and Notifications.
+> 4. **Completely Disable-able SMS Channel:** `Bank SMS` can be turned completely **OFF** (the default for non-India locales, and toggleable anytime in Onboarding & Settings). When off, the app runs 100% on App Notifications (plus Apple Pay on iOS) with zero SMS permissions or SMS UI banners.
 
-Please verify two additional boundary choices baked into this plan:
-
-1. **Google Play Store Compliance Strategy (Android Dual Connector):** Because we are keeping `READ_SMS` + `RECEIVE_SMS` alongside `BIND_NOTIFICATION_LISTENER_SERVICE` in Stage 1, the Android app will declare **never** to use `QUERY_ALL_PACKAGES` (the app allowlist picker will use `<queries>` with `ACTION_MAIN` + `CATEGORY_LAUNCHER` plus a curated global/Indian financial package catalog), and onboarding will present prominent, separate opt-in disclosures for **Notification Access** and **SMS Access**. We will also isolate `:sms` cleanly behind a connector interface so cutting a notification-only Play Store flavor later takes minimal effort if Google Play review ever pushes back on dual permissions.
+Please note one migration boundary across all three repositories:
 
 > [!WARNING]
-> **Contract & Schema Migration Boundary (`sms-pipeline/1` → `alert-pipeline/2`)**
-> Updating [`release-manifest.json`](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/configs/sms_processing/release-manifest.json) to `pocketfinancer.alert-pipeline/2` changes SHA-256 asset digests verified at startup by `SmsContractAssets.verify()` on both Android and iOS. Historical settled operations stored under `pocketfinancer.sms-pipeline/1` remain immutable in **Room v10** and **PocketFinancerSchemaV8** and are never re-parsed; all newly admitted alerts execute under `pocketfinancer.alert-pipeline/2`.
+> **Contract & Database Migration Boundary (`sms-pipeline/1` → `alert-pipeline/2`)**
+> Syncing `pocketfinancer.alert-pipeline/2` updates SHA-256 digests in [`release-manifest.json`](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/configs/sms_processing/release-manifest.json). All historical transactions and operations settled under `pocketfinancer.sms-pipeline/1` remain untouched in **Room v10** (Android) and **PocketFinancerSchemaV8** (iOS), preserving full schema migration test pass rates (`V1..V8` on iOS, `v1..v10` on Android).
 
 ---
 
 ## Architecture Overview
 
-### End-to-End Multi-Channel Pipeline (`pocketfinancer.alert-pipeline/2`)
+### Multi-Channel Single-Alert SLM Pipeline & Cross-Source Merger
+
+Each incoming SMS or Notification runs **independently through one unified single-alert SLM prompt** (never waiting to stitch two alerts into one prompt). Apple Pay NFC taps bypass the SLM via structured Wallet fields. Cross-source pairing runs deterministically in the persistence store whenever a transaction settles.
 
 ```mermaid
 flowchart TD
-    subgraph Intake["Platform Intake Connectors (100% On-Device)"]
-        A1["Android NotificationListenerService (Allowlisted Apps)"]
-        A2["Android SmsReceiver + SmsReader (Opt-in SMS)"]
-        I1["iOS 26 Shortcuts Notification + Message Triggers"]
-        I2["iOS Shortcuts Apple Wallet Transaction Trigger"]
-        M1["Fast Manual + Entry (Cash / Silent Edge Cases)"]
+    subgraph Intake["Independent Opt-In Intake Channels"]
+        N1["Android NotificationListenerService (Primary Global + India)"]
+        S1["Android SMS Receiver/Reader (Optional Toggle — Off for Global)"]
+        I1["iOS 26 Shortcuts Notification Trigger (Global + India Apps)"]
+        I2["iOS Shortcuts Apple Wallet Transaction Trigger (Apple Pay NFC)"]
+        I3["iOS Shortcuts Message Trigger (Optional SMS)"]
+        M1["Manual + Entry Sheet (Cash / Edge Cases)"]
     end
 
-    A1 --> CAN["Canonical Alert Envelope (channel, source_app, title, body, platform_received)"]
-    A2 --> CAN
-    I1 --> CAN
+    N1 --> ENV["Canonical Single-Alert Text ('[Google Pay]\nPaid ₹650 to Swiggy' or raw SMS)"]
+    S1 --> ENV
+    I1 --> ENV
+    I3 --> ENV
 
-    CAN --> ADM["1. Same-Source Admission & Notification Coalescing"]
-    ADM --> PRE["2. Fail-Open Alert Prefilter (alert-prefilter/2)"]
-    PRE -->|"exclude (OTP, promo, summary, redacted)"| T1["tombstoned_excluded (body purged)"]
-    PRE -->|"pass"| ANA["3. Advisory Structural Analyzer (alert-analysis/3)"]
-    ANA --> SLM["4. Local SLM (Android llama.cpp GGUF / iOS Apple FM Flat Schema)"]
-    SLM --> VAL["5. Strict JSON + Unicode-Scalar Grounding + Global Money Parser"]
+    ENV --> PRE["1. Fail-Open Alert Prefilter (alert-prefilter/2)"]
+    PRE -->|"exclude (OTP, promo, summary, OS-redacted)"| T1["tombstoned_excluded (body erased)"]
+    PRE -->|"pass"| ANA["2. Deterministic Structural Analyzer (UTR, embedded time, currency/risk cues)"]
+    ANA --> SLM["3. Single-Alert Local SLM (llama.cpp GGUF on Android / Apple FM on iOS)"]
+    SLM --> VAL["4. Strict JSON + Unicode-Scalar Grounding + Global Money Parser"]
 
-    VAL -->|"valid none"| T2["tombstoned_none (body purged)"]
-    VAL -->|"abstain / invalid / runtime error"| REV["Needs Review (4-Field Grounded Editor)"]
-    VAL -->|"valid posted (account span optional)"| ACC["6. 4-Tier Account Resolution + CrossSourceReconciler"]
+    VAL -->|"valid none"| T2["tombstoned_none (body erased)"]
+    VAL -->|"abstain / invalid / runtime error"| REV["Needs Review (4-Field Tap-Word Grounded Editor)"]
+    VAL -->|"valid posted (account span optional)"| DEDUP["5. Auto-Account Resolution + 4-Signal Cross-Source Merger"]
 
-    I2 --> WAL["Deterministic Wallet Normalizer (Zero LLM)"]
-    WAL --> ACC
+    I2 --> WAL["Deterministic Wallet Parser (Amount + Counterparty + Card Name)"]
+    WAL --> DEDUP
 
-    ACC -->|"Cross-source match enriches existing txn"| ENR["Atomic Account/Evidence Enrichment Revision"]
-    ACC -->|"Resolved Account OR Unassigned Auto-Ledger"| LED["Transactions Ledger (Atomic Save)"]
-    ACC -->|"New 1:1 App / Strict Review / Same-Source Dup"| REV
-    M1 --> LED
+    DEDUP -->|"Confident cross-source match"| MERGE["Merge Into Single Txn (Upgrade Account + Attach Linked Evidence)"]
+    DEDUP -->|"Ambiguous multi-hour match"| REV_DUP["Needs Review (1-Tap Merge vs Separate + Tap-Word Editor)"]
+    DEDUP -->|"Distinct new transaction"| SAVE["Atomic Save to Ledger (Auto-Create Account if New)"]
+    M1 --> SAVE
 ```
 
-### 4-Tier Account Resolution & Cross-Source Reconciliation Flow
+### 4-Signal Cross-Source Deduplication (Handling `2 Seconds` to `24+ Hours` Delay)
+
+Because time gaps between a Wallet/UPI notification and a Bank SMS, Bank App push, or Email alert can range from **2 seconds** to **several hours** (carrier lag, airplane mode, background email fetch), deduplication relies on **evidence strength** rather than a single rigid clock window:
 
 ```mermaid
-flowchart LR
-    P["Valid Posted Extraction (amount, currency, direction, counterparty?, account?)"] --> T1{"1. Explicit suffix or VPA in text?"}
-    T1 -->|"Yes: 1 owned match"| SAVE["Auto-Save to Matched Account"]
-    T1 -->|"Yes: 0 or 2+ matches"| REV1["Needs Review (Create/Link Alias)"]
-    T1 -->|"No (account is null)"| T2{"2. Wallet Pass alias?"}
-    T2 -->|"Yes: confirmed pass alias"| SAVE
-    T2 -->|"Yes: unlinked pass"| REV1
-    T2 -->|"No"| T3{"3. Cross-source companion alert in window?"}
-    T3 -->|"Matches txn with resolved account"| MERGE["Attach Evidence & Suppress Duplicate"]
-    T3 -->|"Enriches prior unassigned txn"| UPGRADE["Upgrade Unassigned Txn to Exact Account"]
-    T3 -->|"No match yet"| T4{"4. Source App Binding Policy"}
-    T4 -->|"SINGLE_BOUND_ACCOUNT (Monzo, Venmo, etc.)"| SAVE
-    T4 -->|"UNASSIGNED_AUTO_LEDGER (GPay, PhonePe, Paytm)"| UNASS["Auto-Save as Unassigned (Upgradable)"]
-    T4 -->|"MULTI_ACCOUNT_REQUIRE_REVIEW or Unknown App"| REV2["Needs Review (1-Tap Account Pill Picker)"]
+flowchart TD
+    IN["Incoming Valid Posted Event (Channel C1)"] --> SAME{"Same source connector & app as prior?"}
+    SAME -->|"Yes (within 5 min, identical fields)"| REV_SAME["Needs Review (duplicate_possible — never silently drop same-source)"]
+    SAME -->|"No (Cross-Channel: Wallet/UPI vs Bank Push vs SMS vs Email)"| SLOT{"Candidate prior txn (exact amount + currency + direction) has open slot for C1?"}
+    SLOT -->|"No candidate or C1 slot already filled"| NEW["Persist as Distinct New Transaction"]
+    SLOT -->|"Candidate found"| UTR{"Signal 1: Both carry 12-digit UTR / Ref ID?"}
+    UTR -->|"Same UTR (up to 7 days apart)"| MERGE["Auto-Merge & Enrich Account/Counterparty"]
+    UTR -->|"Different UTRs"| NEW
+    UTR -->|"UTR only on one or neither"| EMB{"Signal 2: Embedded timestamp in delayed SMS/Email text?"}
+    EMB -->|"Embedded event time within ±5 min of prior txn (up to 48h delivery lag)"| MERGE
+    EMB -->|"No embedded time"| GAP{"Delivery time gap?"}
+    GAP -->|"Signal 3: ≤ 5 minutes & compatible account"| MERGE
+    GAP -->|"Signal 4a: 5 min – 24h & Counterparty tokens match & compatible account"| MERGE
+    GAP -->|"Signal 4b: 5 min – 6h & Counterparty differs/missing"| ASK["Needs Review: 1-Tap 'Merge With Earlier' vs 'Keep Separate'"]
+    GAP -->|"> 6h without UTR, embedded time, or counterparty match"| NEW
 ```
+
+---
+
+## Operational Nuances, Lifecycle & Edge-Case Loops (Mandatory Checklist)
+
+Because this revamp touches background services, OS notification hooks, encrypted storage lifecycles, and multi-channel state transitions across both platforms, implementation **must explicitly close every one of these system nuances**:
+
+1. **Self-Notification Infinite-Loop Prevention (Both Android & iOS):**
+   - **Android:** `FinancialNotificationListenerService` drops `sbn.packageName == context.packageName` at entry so Pocket Financer's own model-download, stage-progress, and daily-sync notifications never enter ingestion.
+   - **iOS:** [`DailySyncNotificationManager.swift`](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/PocketFinancer/Services/DailySyncNotificationManager.swift#L90-L115) posts local outcome banners (`"Transaction saved"`). If an iOS 26 user accidentally configures a Shortcuts `Notification` trigger including Pocket Financer, [`ImportTransactionAlertIntent.swift`](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/PocketFinancer/Intents/ImportTransactionAlertIntent.swift) immediately rejects `sourceApplication` matching `"Pocket Financer"` or the app's bundle identifier.
+2. **`Erase All Local Financial Data` vs. Live `NotificationListenerService` Race:**
+   - On Android, [`LocalFinancialEraseBoundary.kt`](file:///Users/toji/Projects/pocket-financer/pocket-financer-android/app/src/main/java/com/pocketfinancer/ui/settings/LocalFinancialEraseBoundary.kt) wipes Room inside a non-cancellable critical section, while an OS-bound `NotificationListenerService` stays alive in the process. `FinancialNotificationListenerService` must check the durable erase-in-progress marker / `deletionEpoch` fence before admitting any notification so a push arriving mid-wipe cannot recreate an `Account` or insert an orphan source row.
+3. **Deleted Merged Transactions Must Never Resurrect on 7-Day Resync:**
+   - When a user deletes a transaction that merged two sources (e.g. `Google Pay Notification` + `HDFC Bank SMS`), **every linked `sourceId`** in `transaction_linked_sources` / `TransactionLinkedAlert` must be marked deleted/tombstoned—otherwise tapping Android's 7-day `Sync` scan would re-read the secondary SMS from Telephony and resurrect the deleted transaction.
+4. **Human Edits Beat Late Background Enrichment:**
+   - If the user has already manually edited a transaction (`isEdited == true`, e.g., renamed `Counterparty` or explicitly assigned an `Account`), a delayed companion SMS/email arriving hours later still attaches its local evidence card to prevent a duplicate row, **but never overwrites user-edited `Counterparty` or user-chosen specific `Account` fields** (enforced via optimistic `currentRevisionId` checks).
+5. **Android `Sync` Button & Active Shade Harvesting When SMS Is Disabled:**
+   - Currently, the header `Sync` button triggers a 7-day SMS `ContentProvider` scan (requiring `READ_SMS`). When `Bank SMS` is disabled (Global Mode), `Sync` instead harvests any currently visible allowlisted notifications sitting in the shade via `NotificationListenerService.getActiveNotifications()` and drains any queued `Daily Prompt` candidates—zero SMS permissions touched. Also run `getActiveNotifications()` once immediately when the user first grants Notification Access so alerts already in their shade are captured on the spot.
+6. **Processing Mode Parity (`Instant` vs. `Daily Prompt`) & Airplane-Mode Burst Coalescing:**
+   - Notifications on Android respect `Instant` vs. `Daily Prompt` ([`SmsParserWorker.kt`](file:///Users/toji/Projects/pocket-financer/pocket-financer-android/pipeline/src/main/java/com/pocketfinancer/pipeline/SmsParserWorker.kt)) identically to SMS: in `Daily Prompt` mode, `FinancialNotificationListenerService` commits encrypted admission in `<20 ms` without loading the GGUF model into RAM, deferring SLM inference until the scheduled daily batch.
+   - When waking from Airplane Mode / overnight Wi-Fi reconnect (15–30 notifications arriving in 1 second), run allowlist + in-place debounce + `alert-prefilter/2` **before** acquiring an `SlmRuntime` lease so promos/summaries tombstone in `<5 ms` with zero model load, and drain remaining eligible alerts sequentially under **one shared `SlmRuntime` lease** (reusing the prefix KV cache and updating a single `Syncing 1 of N alerts…` notification / iOS `SyncProgressLiveActivity` Dynamic Island progress bar).
+7. **Before-First-Unlock (`BFU`) & Reboot / App-Update Listener Recovery:**
+   - **Android:** Keep `FinancialNotificationListenerService` `directBootAware="false"` so Android does not deliver notifications before first user unlock when Keystore-backed SQLCipher keys in [`AppDatabase.kt`](file:///Users/toji/Projects/pocket-financer/pocket-financer-android/data/src/main/java/com/pocketfinancer/data/db/AppDatabase.kt#L84-L102) are still locked. Register a `MY_PACKAGE_REPLACED` / app-startup health check calling `requestRebind(ComponentName)` so MIUI/OneUI/ColorOS don't silently drop notification binding after an APK update.
+   - **iOS:** Before first unlock after reboot (`NSFileProtectionCompleteUntilFirstUserAuthentication`), `ImportWalletTransactionIntent` and `ImportTransactionAlertIntent` fail closed with `localStoreUnavailable` without creating empty store files.
+8. **Model Download Resilience, Disk Headroom & Atomic Rollback (Android):**
+   - Unify `ONBOARDING`, `SETTINGS`, and `UPGRADE` downloads behind foreground `ModelDownloadService` with live notification `% / MB / speed / ETA / Cancel`, **preflight `StatFs` free-space verification** (`requiredBytes + 250 MB` headroom so `.part` files never starve SQLite of disk space), seamless HTTP `Range` resume across network switches, graceful `POST_NOTIFICATIONS`-denied fallback, and automatic rollback to the prior working GGUF pin if a new model fails native load.
+9. **Dual-Currency FX Notifications & Multi-Currency Ledger Isolation:**
+   - International cards and neobanks (Revolut, Monzo, Wise, travel credit cards) frequently post dual-currency alerts (`"Spent $20.00 (approx ₹1,710.40)"` or `"£10.00 / €11.85"`). Explicitly instruct the SLM in `alert-extractor/2` prompts (backed by golden vectors) to select **only the single primary billed amount span** so [`extractor.py`](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/src/pocketfinancer_sms/extractor.py#L829-L831) (`len(numbers) == 1`) never trips on dual-currency lines. Ensure `CashFlowHeatmapCard` and `MonthlyStatementSheet` surface the currency switcher pill automatically whenever `> 1` currency exists, never summing raw minor units across currencies.
+10. **Lock-Screen Financial Privacy Across Progress Notifications & Live Activities:**
+    - System progress banners (Android `AlertNotificationHelper`, iOS [`DailySyncNotificationManager.swift`](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/PocketFinancer/Services/DailySyncNotificationManager.swift) and [`SyncProgressLiveActivity.swift`](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/PocketFinancerWidgets/SyncProgressLiveActivity.swift)) must never print extracted currency amounts, account suffixes, or counterparty names on a locked screen (`"Transaction saved locally"` / `"Processing 1 of 2 alerts"`).
 
 ---
 
 ## Proposed Changes
 
-### Stage 1A: `pocket-financer-intelligence` — Shared `alert-pipeline/2` Contracts & Reference Engine
+### Stage 1A: `pocket-financer-intelligence` — `alert-pipeline/2` Contracts, Global Money, Auto-Account & 4-Signal Merger
 
-This component upgrades the canonical contracts, schemas, deterministic validators, money parser, account/reconciliation engine, and cross-repo sync script. Existing `sms_processing` package/folder paths are preserved internally where practical to minimize churn, while bumping contract IDs cleanly to `/2` (and `/3` where already at `/2` or `/3`).
-
-#### [MODIFY] [sms-extractor-input.schema.json](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/configs/sms_processing/schemas/sms-extractor-input.schema.json)
-- Bump `$id` to `pocketfinancer.alert-extractor-input/2`.
-- Keep `message` as the **single canonical UTF-8 source string** over which all zero-based half-open Unicode-scalar `SourceSpan` coordinates are indexed:
-  - For `sms`: `message` is the raw SMS body (`"INR 1,250.00 debited from account XX1234."`).
-  - For `app_notification` / `email_notification`: host deterministically formats `message` from non-empty notification components before admission so every visible piece of evidence (including merchant in `title` and amount in `body`) is span-addressable by both the SLM and the 4-field Tap-Word Grounded Editor:
+#### [MODIFY] [sms-extractor-input.schema.json](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/configs/sms_processing/schemas/sms-extractor-input.schema.json) & [sms-extractor.schema.json](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/configs/sms_processing/schemas/sms-extractor.schema.json)
+- Bump contracts to `pocketfinancer.alert-extractor-input/2` and `pocketfinancer.alert-extractor/2`.
+- Canonicalize `message` as a single UTF-8 string so **every token—including the source app header—has exact zero-based Unicode-scalar offsets** for both SLM grounding and the 4-Field Tap-Word Grounded Editor:
+  - Plain SMS: raw SMS body unchanged (`"Rs. 650.00 debited from A/c XX4821 to Swiggy"`).
+  - App / Email Notification:
     ```text
-    [App: Google Wallet]
+    [Google Pay]
+    Paid ₹40 to Sharma Tea
+    ```
+    or with distinct notification title and body:
+    ```text
+    [Google Wallet]
     Starbucks
     $5.75 · Visa ••1234
     ```
-- Add structured metadata fields alongside `message`:
-  - `source_channel`: `"sms" | "app_notification" | "email_notification"`
-  - `source_app_id`: nullable canonical package/bundle identifier (e.g., `"com.google.android.apps.nbu.paisa.user"`, `"co.uk.getmondo"`, `null` for SMS)
-  - `source_app_category`: `"payment_wallet" | "upi_hub" | "neobank_1to1" | "bank_app" | "p2p_app" | "email_client" | "messaging" | "unknown"`
+- Add metadata properties on `alert-extractor-input/2`: `source_channel` (`"sms" | "app_notification" | "email_notification"`), `source_app_id` (package/bundle ID or `null`), and `source_app_display_name` (e.g. `"Google Pay"`, `"Monzo"`).
+- Make `account` nullable on `posted` in `alert-extractor/2` (`oneOf: [{"$ref": "#/$defs/account"}, {"type": "null"}]`), and update [`apple-fm-flat.schema.json`](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/configs/sms_processing/schemas/apple-fm-flat.schema.json) (`pocketfinancer.apple-fm-flat/2`) so empty `account*` flat strings project cleanly to `"account": null`.
 
-#### [MODIFY] [sms-extractor.schema.json](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/configs/sms_processing/schemas/sms-extractor.schema.json)
-- Bump `$id` to `pocketfinancer.alert-extractor/2`.
-- Make `account` nullable (`oneOf: [{"$ref": "#/$defs/account"}, {"type": "null"}]`) on `decision == "posted"`, matching `counterparty`:
+#### [MODIFY] [persistence-policy.json](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/configs/sms_processing/profiles/persistence-policy.json) & [account-resolution.json](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/configs/sms_processing/profiles/account-resolution.json)
+- Update `pocketfinancer.persistence-policy/2` for friction-free auto-account creation:
   ```json
-  "account": {
-    "oneOf": [{"$ref": "#/$defs/account"}, {"type": "null"}]
+  {
+    "contract": "pocketfinancer.persistence-policy/2",
+    "requires_unique_existing_account": false,
+    "allows_automatic_account_creation": true,
+    "allows_source_app_account_fallback": true,
+    "same_source_duplicate_window_ms": 300000,
+    "cross_source_tight_window_ms": 300000,
+    "cross_source_extended_window_ms": 86400000,
+    "cross_source_ambiguous_review_window_ms": 21600000,
+    "cross_source_utr_window_ms": 604800000
   }
   ```
-- When an alert contains a masked suffix (`••1234`, `XX4821`) or VPA (`merchant@icici`), the SLM must still extract and ground `account`; when a notification omits account identifiers (`"Paid ₹40 to Sharma Tea"`, `"☕ £3.50 at Pret"`), the SLM emits `"account": null` instead of abstaining.
+- Define `AccountKind` hierarchy in `pocketfinancer.account-resolution-profile/2`:
+  - `bank_account` / `card` / `vpa` (**Specific Instrument** — created/matched from grounded `suffix:4821` or `vpa:user@bank`, or `wallet_pass:chase sapphire`)
+  - `payment_app` (**App-Level Account / Hub** — created/matched from `app:com.google.android.apps.nbu.paisa.user` → display name `"Google Pay"`, or `app:co.uk.getmondo` → display name `"Monzo"` when an alert carries no card/account suffix).
+  - **Upgrade Precedence Rule:** `bank_account | card > wallet_pass > payment_app`. When a `payment_app` transaction (`Account = "Google Pay"`) merges with a companion bank SMS/push/email carrying `suffix:4821`, its `Account` upgrades automatically to `"HDFC ··4821"` (`bank_account` / `card`). For 1:1 neobanks (`"Monzo"`), no separate bank SMS exists, so `Account = "Monzo"` stays as the permanent, accurate account!
 
-#### [MODIFY] [apple-fm-flat.schema.json](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/configs/sms_processing/schemas/apple-fm-flat.schema.json)
-- Update descriptions for `pocketfinancer.apple-fm-flat/2`: allow `accountReference == ""`, `accountText == ""`, `accountStart == 0`, `accountEnd == 0` on `decision == "posted"` to project deterministically to `"account": null` in `project_apple_fm_flat_output(...)` (mirroring how empty `counterparty*` fields already project to `"counterparty": null` in [`extractor.py`](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/src/pocketfinancer_sms/extractor.py#L901-L920)).
+#### [MODIFY] [currency.json](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/configs/sms_processing/profiles/currency.json), [currency.py](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/src/pocketfinancer_sms/currency.py), & [core-en.json](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/configs/sms_processing/profiles/core-en.json)
+- Expand `ISO_MINOR_UNITS` from 10 to 33+ global currencies (`AED, AUD, BRL, CAD, CHF, CNY, CZK, DKK, EUR, GBP, HKD, HUF, IDR, ILS, INR, JPY, KRW, MXN, MYR, NOK, NZD, PHP, PLN, RON, SAR, SEK, SGD, THB, TRY, TWD, USD, VND, ZAR`).
+- Support European comma-decimals (`12,50 €`, `1.250,50 €`, `1 250,50`) alongside dot-decimals (`$1,250.50`, `₹1,25,000.00`) and regional currency prefixes (`S$`, `A$`, `C$`, `HK$`, `NZ$`, `R$`, `Fr.`).
 
-#### [MODIFY] [currency.json](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/configs/sms_processing/profiles/currency.json) & [currency.py](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/src/pocketfinancer_sms/currency.py)
-- Expand `ISO_MINOR_UNITS` from 10 currencies to cover major global markets (`AED, AUD, BRL, CAD, CHF, CNY, CZK, DKK, EUR, GBP, HKD, HUF, IDR, ILS, INR, JPY, KRW, MXN, MYR, NOK, NZD, PHP, PLN, RON, SAR, SEK, SGD, THB, TRY, TWD, USD, VND, ZAR`) with exact ISO-4217 minor-unit scales (`0`, `2`, `3` as applicable).
-- Upgrade `parse_money` and `_MONEY_NUMBER` to deterministically handle **international number punctuation** without ambiguity:
-  - Dot-decimal with comma/space grouping: `1,250.50`, `1,25,000.00` (Indian lakh), `1 250.50`
-  - Comma-decimal with dot/space/narrow-no-break-space grouping (EU / LatAm): `12,50`, `1.250,50`, `1 250,50`
-  - Disambiguation rule for bare `1,234` vs `12,50`: a trailing `,dd` (where fractional digits != 3, e.g. `12,50` or `9,99` in 2-decimal currencies) parses as decimal separator `12.50`; ambiguous 3-digit `1,234` without decimal fraction uses currency/profile grouping rules (thousands `1234` for `USD`/`GBP`/`INR`, fail-closed to `grounded_only` Review if profile is comma-decimal-only with 0-decimal ambiguity).
+#### [MODIFY] [prefilter.py](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/src/pocketfinancer_sms/prefilter.py), `analyzer.py`, & [extractor.py](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/src/pocketfinancer_sms/extractor.py)
+- **`prefilter.py` (`alert-prefilter/2`):** Exclude Android 15/16 `"Sensitive notification content hidden"` placeholders (`os_sensitive_redacted`) and bare count-only group summaries (`"3 new notifications"`, `notification_group_summary`); make collect-request and completed-guard patterns currency-neutral (`$`, `€`, `£`, `₹`, ISO codes).
+- **`analyzer.py` (`alert-analysis/3`):** Deterministically extract advisory `reference_ids` (12-digit UPI Ref / RRN / UTR, explicit `Ref No` / `Txn ID` tokens) and `embedded_timestamps` (`dd-MM-yy HH:mm:ss`, `dd MMM yyyy, hh:mm a`, ISO timestamps) for the 4-signal deduplicator—without ever letting the SLM invent timestamps.
+- **`extractor.py`:** Allow `account = null` on `posted`; allow `[Google Wallet]` / `[Samsung Wallet]` / `[Apple Wallet]` header spans to ground `Direction.DEBIT` on verb-free tap banners (`Starbucks · $5.75 · Visa ••1234`) when no credit/refund/decline cue is present; allow `[<App Name>]` spans to ground `Account` when selected in the 4-Field Tap-Word Grounded Editor!
 
-#### [NEW] `configs/sms_processing/profiles/global-wallets.json` & [MODIFY] [core-en.json](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/configs/sms_processing/profiles/core-en.json)
-- Add explicit disambiguated currency markers to `core-en` / regional profiles:
-  - `"SGD": ["S$", "SGD"]`, `"AUD": ["A$", "AU$", "AUD"]`, `"CAD": ["C$", "CA$", "CAD"]`, `"HKD": ["HK$", "HKD"]`, `"NZD": ["NZ$", "NZD"]`, `"BRL": ["R$", "BRL"]`, `"CHF": ["CHF", "Fr."]`, `"SEK": ["kr"]` (ambiguous across `SEK`/`NOK`/`DKK` unless `primary_currency` matches).
-- Create `profiles/app-catalog.json` (`pocketfinancer.app-catalog/1`): a canonical, platform-neutral registry of known financial package IDs (Android) and bundle/display names (iOS Shortcuts) categorized into `upi_hub`, `payment_wallet`, `neobank_1to1`, `bank_app`, `p2p_app`, and `email_client`, with default `AppAccountBindingPolicy` recommendations (`SINGLE_BOUND_ACCOUNT` for 1:1 neobanks; `UNASSIGNED_AUTO_LEDGER` for multi-account UPI hubs; `REQUIRE_SUFFIX_OR_REVIEW` for generic email clients).
-
-#### [MODIFY] [prefilter.py](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/src/pocketfinancer_sms/prefilter.py)
-- Evolve to `alert-prefilter/2` while keeping strict fail-open safety:
-  - Add exclusions for Android/iOS OS noise before touching the SLM:
-    - `os_sensitive_redacted`: exact/localized Android 15/16 `"Sensitive notification content hidden"` placeholders.
-    - `notification_group_summary`: bare summary banners such as `"3 new notifications"`, `"2 new messages"` with no currency/transaction cues.
-  - Broaden `_COMPLETED_GUARD` and `_COLLECT_OR_MANDATE_REQUEST` beyond `_INR_MARKER` so global collect requests (`"requested $25.00"`, `"requested £15.00"`) and global wallet completions pass/exclude symmetrically.
-
-#### [MODIFY] [extractor.py](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/src/pocketfinancer_sms/extractor.py)
-- Allow `account: null` when `decision == "posted"`.
-- Update `_direction_is_grounded(direction, evidence_text, *, source_app_category)`:
-  - Keep strict lexical verb grounding (`debited`, `paid`, `spent`, `received`, `refund`, etc.) for `sms`, `email_notification`, and `bank_app`.
-  - For `payment_wallet` notifications that omit verbs (e.g., `[App: Google Wallet]\nStarbucks\n$5.75 · Visa ••1234`), allow `Direction.DEBIT` to ground against the `[App: Google Wallet]` / `[App: Samsung Wallet]` / `[App: Apple Wallet]` header span **only when** no refund/decline/credit cue is detected by the analyzer; credit/refund alerts must still ground an explicit credit/refund token (`Refund`, `Refunded`, `+`).
-- Extract optional deterministic `reference_id` (e.g. 12-digit Indian UPI Ref / UTR `UPI Ref(?:\s*No\.?)?\s*[:#-]?\s*(\d{12})`) in the structural analyzer / normalizer for high-confidence cross-source matching without requiring the SLM to emit an extra field.
-
-#### [MODIFY] [account_resolution.py](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/src/pocketfinancer_sms/account_resolution.py) & [NEW] `src/pocketfinancer_sms/reconciliation.py`
-- Extend `AccountCatalogEntry` and `normalize_account_alias` to support four typed alias prefixes:
-  - `suffix:<3..8 digits>`
-  - `vpa:<normalized_vpa>`
-  - `wallet_pass:<normalized_pass_label>`
-  - `app:<normalized_app_id>`
-- Add `AppAccountPolicy` enum:
-  ```python
-  class AppAccountPolicy(StrEnum):
-      SINGLE_BOUND_ACCOUNT = "single_bound_account"
-      UNASSIGNED_AUTO_LEDGER = "unassigned_auto_ledger"
-      MULTI_ACCOUNT_REQUIRE_REVIEW = "multi_account_require_review"
-  ```
-- Implement `CrossSourceReconciler` (`reconciliation.py`) with pure, deterministic conformance-tested rules:
-  - **Window:** `300_000 ms` (`5 min`) between real-time push/wallet/SMS channels; `1_800_000 ms` (`30 min`) when one channel is `email_notification`.
-  - **Eligibility to pair two events `A` and `B`:**
-    1. **Distinct source channels/apps:** `(A.source_channel, A.source_app_id) != (B.source_channel, B.source_app_id)` (two alerts from the *same* app/connector **never** auto-merge; they trigger `POSSIBLE_DUPLICATE → Review`).
-    2. **Exact money & direction:** `A.minor_units == B.minor_units`, `A.currency == B.currency`, `A.direction == B.direction`.
-    3. **Non-conflicting reference & account:** If both carry a 12-digit UTR, UTRs must match; if both carry resolved `account_id`s, `account_id`s must match (or one is a confirmed `wallet_pass:` alias of the same `account_id`).
-    4. **1-to-1 channel slot consumption:** A transaction can link at most **one** evidence record per `(source_channel, source_app_id)`, ensuring two genuine back-to-back ₹40 purchases (`2` GPay pushes + `2` bank alerts) pair into `2` separate transactions rather than collapsing into `1`.
-  - **Outcomes:**
-    - `LINK_TO_EXISTING_TRANSACTION(transaction_id, enrich_account_id, enrich_merchant)`: attaches secondary source evidence, upgrades `account_id` if the existing transaction was `Unassigned` and the newly arrived alert has a Tier-1 resolved `account_id`, and auto-closes any open `account_missing` Review case.
-    - `NEW_TRANSACTION`: proceeds to normal persistence (`uniquely_resolved` account or `unassigned_auto_ledger`).
-    - `SAME_SOURCE_POSSIBLE_DUPLICATE`: routes to `Review` (`duplicate_possible`).
-
-#### [MODIFY] [prompts/sms-extractor.txt](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/configs/sms_processing/prompts/sms-extractor.txt), `prompts/apple-fm-sms-extractor.txt`, & `grammars/sms-extractor.gbnf`
-- Update prompt instructions and GBNF grammar for `alert-extractor/2`:
-  - Teach the `[App: ...]` multi-line alert envelope alongside plain SMS.
-  - Allow `"account": null` when no masked digits or VPA appear in the message.
-  - Add 2 compact few-shot examples covering a global wallet/neobank notification (`"account": null` or `••1234`) and a hard negative (`declined` / `requested` → `{"decision":"none"}`).
-
-#### [MODIFY] [sync_native_assets.py](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/scripts/sync_native_assets.py) & Golden Conformance Suites
-- Add `profiles/app-catalog.json` and new conformance vector files (`reconciliation-v1.json`, `alert-extractor-vectors-v2.json`, expanded `prefilter-vectors.json`) to `sync_native_assets.py`.
-- Build a **300+ synthetic multi-region evaluation suite** (`configs/sms_processing/evaluations/global-alerts-v1.json`) spanning India UPI/SMS/Gmail, US Wallet/Bank/P2P, UK/EU Neobank/comma-decimal EUR/GBP, and hard negatives (declines, requests, pre-auth notices, OTPs, summaries) to benchmark `Qwen3-0.6B Q4_K_M`, `Qwen3-0.6B Q8_0`, `Qwen3-1.7B`, `Gemma 4 E2B`, and `Apple Foundation Models`.
+#### [NEW] `src/pocketfinancer_sms/reconciliation.py` & `configs/sms_processing/profiles/app-catalog.json`
+- Implement pure, conformance-tested 4-signal `CrossSourceMerger` (`Signal 1: UTR`, `Signal 2: Embedded Timestamp`, `Signal 3: ≤5m Tight Window`, `Signal 4: 5m–24h Counterparty-Corroborated / 5m–6h Ambiguous Review`).
+- Add `app-catalog.json` mapping 50+ known global & Indian package/bundle IDs to clean human display names (`com.google.android.apps.nbu.paisa.user` → `"Google Pay"`, `com.phonepe.app` → `"PhonePe"`, `com.google.android.apps.walletnfcrel` → `"Google Wallet"`, `co.uk.getmondo` → `"Monzo"`, `com.revolut.revolut` → `"Revolut"`, `com.chase.sig.android` → `"Chase"`, etc.) and app categories.
+- Update [`prompts/sms-extractor.txt`](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/configs/sms_processing/prompts/sms-extractor.txt), `prompts/apple-fm-sms-extractor.txt`, `grammars/sms-extractor.gbnf`, [`sync_native_assets.py`](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/scripts/sync_native_assets.py), and add `evaluations/global-alerts-v1.json` (300+ synthetic India + Global notification & SMS vectors).
 
 ---
 
-### Stage 1B: `pocket-financer-android` — `:notifications` Module, `:sms` Coexistence, `Qwen3-0.6B Q4_K_M` & Room v10
+### Stage 1B: `pocket-financer-android` — `:notifications`, Optional `:sms`, Closed Download/Progress Loops & `Counterparty` UX
 
-#### [NEW] `:notifications` Gradle Module & [MODIFY] [settings.gradle.kts](file:///Users/toji/Projects/pocket-financer/pocket-financer-android/settings.gradle.kts)
-- Add `include(":notifications")` to `settings.gradle.kts`.
-- Create `:notifications` module containing:
-  - `FinancialNotificationListenerService : NotificationListenerService`:
-    - **Opt-in & allowlist-gated at the door:** Immediately ignores notifications when notification intake is disabled, when `sbn.isOngoing` is true, when `sbn.packageName == context.packageName`, or when `sbn.packageName` is **not** in the user's active `MonitoredAppsRepository` allowlist (zero WhatsApp/Slack/personal chat text is ever read or persisted).
-    - **Android `StatusBarNotification` edge-case handling:**
-      - Drops `Notification.FLAG_GROUP_SUMMARY` summary headers unless carrying standalone non-summary content.
-      - Extracts `EXTRA_TITLE`, prefers `EXTRA_BIG_TEXT` over truncated `EXTRA_TEXT` (and reconstructs latest message text from `Notification.MessagingStyle` / `EXTRA_MESSAGES` when monitoring SMS/messaging apps).
-      - Detects Android 15/16 localized `redacted_notification_message` (`"Sensitive notification content hidden"`) dynamically via `Resources.getSystem()`, dropping it cleanly with a diagnostic counter (surfacing an unobtrusive tip in Settings if Android *Enhanced Notifications* is redacting messaging alerts).
-      - **In-place update debounce/coalescing:** Keyed by `(packageName, sbn.key, contentSha256)` so apps that re-post/update progress or badge counts on an already-posted notification don't re-enqueue duplicate operations.
-    - Enqueues admitted encrypted source rows via `SmsWorkController` using opaque keys only (`WorkManager` `Data` never holds plaintext notification content).
-  - `InstalledFinanceAppsProvider`:
-    - Uses `<queries>` with `<intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>` in `:notifications/src/main/AndroidManifest.xml` (**strictly zero `QUERY_ALL_PACKAGES`**) intersected/ranked with `app-catalog.json` so users get instant one-tap toggles for installed UPI, Wallet, Bank, and Email apps plus an optional "Add another installed app" picker.
-  - `NotificationListenerHealthMonitor`:
-    - Checks `NotificationManagerCompat.getEnabledListenerPackages(context)` + active binder state (`requestRebind` recovery) so OEM battery kills (Xiaomi/OnePlus/Samsung/Vivo) surface a clear status pill in Settings/Home.
+#### [NEW] `:notifications` Module & [MODIFY] [settings.gradle.kts](file:///Users/toji/Projects/pocket-financer/pocket-financer-android/settings.gradle.kts)
+- Create `:notifications` with `FinancialNotificationListenerService`:
+  - **Strict Self & Allowlist Gate:** Drops `sbn.packageName == context.packageName`, ongoing notifications, `FLAG_GROUP_SUMMARY` summary headers, and any package not enabled in `MonitoredAppsRepository`.
+  - **Rich Payload Extraction & Coalescing:** Reads `EXTRA_TITLE` + `EXTRA_BIG_TEXT` (falling back to `EXTRA_TEXT`, and parsing `Notification.MessagingStyle` messages when needed); debounces in-place notification updates by `(packageName, sbn.key, contentHash)`; detects localized Android 15/16 `redacted_notification_message` via `Resources.getSystem()` and increments a health diagnostic counter in Settings.
+  - **Play-Store-Safe App Discovery:** Uses `<queries>` with `ACTION_MAIN` + `CATEGORY_LAUNCHER` (**zero `QUERY_ALL_PACKAGES`**), auto-enabling installed apps matched in `app-catalog.json` on first grant while letting users toggle any installed app in Settings.
+  - **OEM Listener Health & Rebind:** Monitors `NotificationManagerCompat.getEnabledListenerPackages` + active service binding (`requestRebind`) so OEM battery kills surface an inline recovery pill in Settings/Home.
 
-#### [MODIFY] [AndroidManifest.xml](file:///Users/toji/Projects/pocket-financer/pocket-financer-android/app/src/main/AndroidManifest.xml)
-- Register `FinancialNotificationListenerService` with `android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"` and `android.service.notification.NotificationListenerService` intent filter.
-- Keep `READ_SMS`, `RECEIVE_SMS`, and `SmsReceiver` intact as an independent opt-in channel (never forced if a global user only enables Notification Access!).
+#### [NEW] `ModelDownloadService.kt` & [MODIFY] [SettingsViewModel.kt](file:///Users/toji/Projects/pocket-financer/pocket-financer-android/app/src/main/java/com/pocketfinancer/ui/settings/SettingsViewModel.kt) / [SmsNotificationHelper.kt](file:///Users/toji/Projects/pocket-financer/pocket-financer-android/pipeline/src/main/java/com/pocketfinancer/pipeline/SmsNotificationHelper.kt)
+- **Close the Model Download Notification Loop:**
+  - Add `MODEL_DOWNLOAD_CHANNEL_ID = "slm_model_download_channel"` (`IMPORTANCE_LOW`) in `SmsNotificationHelper` (generalized to `AlertNotificationHelper`).
+  - Route **all** model downloads—initial setup, `SettingsViewModel.downloadSelectedModel()`, and recommended upgrades—through foreground `ModelDownloadService` (`foregroundServiceType="dataSync"`), updating a system progress notification (`Downloading Qwen3-0.6B Q4_K_M · 42% (162 / 385 MB) · 18.4 MB/s · 12s left` + **`Cancel`** PendingIntent) throttled cleanly at ~500 ms intervals, and posting a terminal completion/error notification if the app is backgrounded.
+- **Close the Multi-Channel Parsing Progress Loop:**
+  - Generalize `SmsNotificationHelper`, `RootLiveEngineViewModel`, and `LiveEngineInspectorSheet` so live stage transitions and `llama.cpp` decoded token streams display provenance (`App Notification · Google Pay` vs `Bank SMS · AX-HDFCBK`) with zero duplicate cards across Home and Transactions.
 
 #### [MODIFY] [SlmSelector.kt](file:///Users/toji/Projects/pocket-financer/pocket-financer-android/hardware/src/main/java/com/pocketfinancer/hardware/SlmSelector.kt)
-- Add `QWEN3_0_6B_Q4_K_M` (~`385 MB`, `unsloth/Qwen3-0.6B-GGUF`, `minRamGb = 2.2f`) and set `DEFAULT_ONBOARDING_SLM = QWEN3_0_6B_Q4_K_M` once verified on the `global-alerts-v1` eval harness (cutting initial download size nearly in half from `700 MB` to `~385 MB` while keeping `Q8_0`, `1.7B`, and `Gemma 4 E2B` available as quality upgrades).
+- Add `QWEN3_0_6B_Q4_K_M` (~`385 MB`, `minRamGb = 2.2f`) and promote to `DEFAULT_ONBOARDING_SLM` once validated on `global-alerts-v1`, cutting onboarding download nearly in half.
 
-#### [MODIFY] [AppDatabase.kt](file:///Users/toji/Projects/pocket-financer/pocket-financer-android/data/src/main/java/com/pocketfinancer/data/db/AppDatabase.kt), [SmsSourceIdentity.kt](file:///Users/toji/Projects/pocket-financer/pocket-financer-android/data/src/main/java/com/pocketfinancer/data/model/SmsSourceIdentity.kt), & Entities (`Room v9 → v10`)
-- Add `ANDROID_NOTIFICATION_CONNECTOR = "android_notification"` and `MANUAL_ENTRY_CONNECTOR = "manual_entry"` to `SmsSourceIdentity`.
-- Add Room `MIGRATION_9_10`:
-  - Add `sourceChannel` (`TEXT NOT NULL DEFAULT 'sms'`), `sourceAppPackage` (`TEXT`), `sourceTitle` (`TEXT`) to `sms_admitted_sources`.
-  - Add `accountResolutionState` (`TEXT NOT NULL DEFAULT 'resolved'`) and `sourceAppPackage` (`TEXT`) to `transactions` (supporting `accountId = ""` + `accountResolutionState = "unassigned"` cleanly for multi-account UPI `UNASSIGNED_AUTO_LEDGER` transactions!).
-  - Add `monitored_app_policies` table (`packageName PRIMARY KEY`, `enabled`, `bindingPolicy`, `boundAccountId`, `updatedAt`).
-  - Add `transaction_linked_sources` table (`id PRIMARY KEY`, `transactionId`, `sourceId`, `operationId`, `sourceChannel`, `sourceAppPackage`, `linkRole`, `createdAt`) so cross-source enriched transactions (e.g. GPay notification + HDFC Bank SMS) retain **both** raw encrypted local evidence cards in `VerifiedLedgerReceiptSheet`!
+#### [MODIFY] [AppDatabase.kt](file:///Users/toji/Projects/pocket-financer/pocket-financer-android/data/src/main/java/com/pocketfinancer/data/db/AppDatabase.kt) (`Room v9 → v10`), `:data`, & `:pipeline`
+- Add `MIGRATION_9_10`:
+  - Add `sourceChannel`, `sourceAppPackage`, `sourceAppDisplayName`, `sourceTitle` to `sms_admitted_sources`.
+  - Add `accountKind` (`'bank_account' | 'card' | 'vpa' | 'payment_app' | 'wallet_pass'`) to `accounts` so auto-created payment-app accounts (`"Google Pay"`, `"Monzo"`) and specific instrument accounts (`"HDFC ··4821"`) are cleanly typed for upgrade precedence and Account management.
+  - Add `transaction_linked_sources` table storing all merged alerts (`GPay Notification` + `HDFC Bank SMS`) per transaction, plus `monitored_apps` table.
+- Update `GroundedAccountResolver` and `SmsProcessingStore` with auto-account creation (including sender/bank-prefix inference e.g. `AX-HDFCBK` + `XX4821` → `"HDFC ··4821"`), `CrossSourceMerger` (4-signal matching + account upgrade), and `alert-pipeline/2` validator parity.
 
-#### [MODIFY] `:pipeline` (`DefaultSmsProcessingCoordinator.kt`, `SmsExtractorValidator.kt`, `CurrencyProfileRegistry.kt`, `SmsPrefilter.kt`)
-- Sync `alert-pipeline/2` assets into `pipeline/src/main/assets/sms_processing/`.
-- Implement Kotlin parity for comma-decimal / expanded ISO-4217 currencies, nullable `account` on `posted`, wallet header direction grounding, 4-tier `GroundedAccountResolver`, and atomic `CrossSourceReconciler` inside `SmsProcessingStore`.
-
-#### [MODIFY] `:app` UI (Onboarding, Settings, Home, Transactions, Grounded Review Editor)
-- **Onboarding & Settings (`Ingestion & Sources`):**
-  - Upgrade SMS-only onboarding into **2 independent opt-in toggles**:
-    1. **Transaction Notifications (Recommended — Global & India `< ₹500`)**: Prominent Google-Play-compliant in-app disclosure sheet → opens system Notification Access → pre-selects detected finance/wallet/UPI/email apps (`MonitoredAppsSheet`) with per-app account policy (`Bound Account` vs `Auto-Save Unassigned` vs `Ask in Review`) + sideloaded APK *"Allow restricted settings"* helper note on Android 13+.
-    2. **Bank SMS Alerts (Optional — India Account Suffixes & 7-Day Sync)**: Prominent Play-compliant SMS disclosure → runtime `READ_SMS`/`RECEIVE_SMS` prompt.
-- **Home & Transactions:**
-  - Add compact **`+` Manual Transaction Sheet** (Amount, `Out | In` toggle, Merchant, Account/Cash picker, Date/Time defaulting to now—5-second fallback for cash or silent charges).
-  - For `Unassigned (via GPay / PhonePe)` ledger rows, display a subtle `Unassigned · Set account ▾` chip on the card and inside `VerifiedLedgerReceiptSheet` so 1 tap assigns `[HDFC ··4821] [SBI ··1109] [RuPay ··9012]` via an audited `TransactionRevision`.
-  - Show all linked evidence sources (e.g., `SOURCE 1 · GPAY NOTIFICATION` + `SOURCE 2 · BANK SMS`) in `VerifiedLedgerReceiptSheet`.
+#### [MODIFY] Android `:app` UI & UX (`Counterparty` Rename, Disable-able SMS, Tap-Word Review, Accounts Merge, Manual `+`)
+- **System-Wide `Merchant` → `Counterparty` Rename:** Update `TransactionsScreen` (`"Counterparty, amount, account…"`), `MonthlyStatementSheet` (`"Top Outflow Counterparties"`), `VerifiedLedgerReceiptSheet`, and the Unified 4-Field Tap-Word Grounded Editor (`Counterparty`, `Amount`, `Direction`, `Account`).
+- **4-Field Tap-Word Grounded Editor for Notifications & Delayed Duplicates:**
+  - Render `[<App Name>]\n<Title>\n<Body>` as tappable monospace word chips so tapping `Google` + `Pay` grounds `Account` (`green`) just like tapping `HDFC` + `XX4821` in an SMS.
+  - When a `Needs Review` case is `possible_delayed_duplicate` (Signal 4b), display a crisp top comparison banner showing the earlier transaction (`₹450 · Swiggy · 14:02`) with 1-tap **`Same Transaction (Merge)`** vs **`Save as Separate`** buttons right above the editor.
+- **Global-Friendly Onboarding & Settings (`Alert Sources`):**
+  - **App Notifications** toggle (primary everywhere) + `"Monitored Apps (N active)"` sheet.
+  - **Bank SMS** toggle (**completely optional**—defaults `OFF` outside India and can be disabled anytime in India; disabling stops all SMS checks, hides SMS sync buttons, and removes all SMS permission health warnings).
+  - **Accounts Management Sheet (in Settings):** Lists all auto-created accounts (`HDFC ··4821`, `Chase ··1234`, `Google Pay`, `Monzo`), letting users rename an account or **Merge Two Accounts** (retroactively reassigning transactions & combining aliases so future alerts route to the merged account).
+  - **Fast `+` Manual Entry Sheet:** Compact Rams Counterbalance sheet on Home/Transactions for logging cash or unnotified spends in 5 seconds.
+  - **`VerifiedLedgerReceiptSheet` Multi-Source Evidence:** When a transaction was enriched from 2 channels (e.g. `Google Pay Notification` + `HDFC Bank SMS`), render both encrypted local evidence cards cleanly with timestamps and channel badges.
 
 ---
 
-### Stage 1C: `pocket-financer-ios` — Apple Pay Intent, iOS 26 Notification Shortcuts, Apple FM `alert-pipeline/2` & SwiftData V8
+### Stage 1C: `pocket-financer-ios` — Apple Pay Intent, iOS 26 Notification Shortcuts, `Counterparty` UX & SwiftData V8
 
-Preserves `pocket-financer-ios` invariants: **iOS 26+, Swift 6 strict concurrency, Apple Foundation Models (`0 MB` download), zero `URLSession`/`Network`, zero CloudKit, and zero third-party SPM dependencies.**
+Maintains strict iOS invariants: **iOS 26+, Swift 6 strict concurrency, Apple Foundation Models (`0 MB` download), zero `URLSession`/`Network`, zero CloudKit, zero third-party packages.**
 
 #### [NEW] `PocketFinancer/Intents/ImportWalletTransactionIntent.swift`
-- Add dedicated background-safe **Apple Pay / Wallet** AppIntent (`Import Wallet Transaction`) designed specifically for the iOS Shortcuts **`Transaction` (Wallet)** trigger (`When I tap [Any/Selected Cards] → Run Immediately`):
-  ```swift
-  struct ImportWalletTransactionIntent: AppIntent {
-      static let title: LocalizedStringResource = "Import Wallet Transaction"
-      static let supportedModes: IntentModes = .background
-      static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
+- Dedicated background-safe AppIntent (`Import Wallet Transaction`) for Apple Shortcuts' **`Transaction` (Wallet)** trigger (`When I tap → Run Immediately`):
+  - Parameters: `amountText: String`, `counterparty: String?` (titled `"Counterparty / Merchant"` in Shortcuts so iOS users immediately recognize Wallet's `Merchant` variable), `cardOrPassName: String?`, `currencyCode: String?`.
+  - **Zero-LLM deterministic path:** Parses `amountText` (`"$5.75"`, `"12,50 €"`, `"₹450.00"`), safely ignores `"0"` / empty Wallet quirk payloads, auto-creates or matches the `cardOrPassName` `Account` (`kind = wallet_pass`, e.g. `"Chase Sapphire"` or `"Axis Magnus"`), runs the 4-signal `CrossSourceMerger` so a companion bank SMS/notification arriving seconds or hours later merges cleanly without double-counting, and updates `DailySyncNotificationManager` / widgets immediately in background!
 
-      @Parameter(title: "Amount", description: "Transaction amount from Wallet Shortcut Input")
-      var amountText: String
+#### [MODIFY] [ImportTransactionAlertIntent.swift](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/PocketFinancer/Intents/ImportTransactionAlertIntent.swift)
+- Add `@Parameter(title: "Notification Title") var title: String?` alongside `body`, `sender`, `receivedAt`, and `sourceApplication` for **iOS 26 Shortcuts `Notification` triggers** (GPay, PhonePe, Paytm, Bank apps, Apple Wallet online checkouts, Mail/Gmail).
+- Format `[<sourceApplication>]\n<title>\n<body>` canonically into `InboxAlert.rawBody` so `FoundationSmsExtractor`, `AlertProcessingDetailView` (`"What Happened"`), and [`UnifiedGroundedEditorSheet.swift`](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/PocketFinancer/Features/Transactions/UnifiedGroundedEditorSheet.swift) (the 4-Field Tap-Word Grounded Editor) work identically across Notifications and SMS!
+- Preserve full processing transparency across [`SyncLiveActivityManager.swift`](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/PocketFinancer/Services/SyncLiveActivityManager.swift) (Dynamic Island / Lock Screen Live Activity during queue drain), `LiveEngineInspectorSheet`, and `DecisionTraceTimeline`, labeling channel provenance (`Wallet Tap`, `App Notification`, `SMS`, `Manual`).
 
-      @Parameter(title: "Merchant", description: "Merchant name from Wallet Shortcut Input")
-      var merchant: String?
-
-      @Parameter(title: "Card or Pass", description: "Card or pass name from Wallet Shortcut Input")
-      var cardOrPassName: String?
-
-      @Parameter(title: "Currency Override", description: "Optional 3-letter ISO currency code")
-      var currencyCode: String?
-  }
-  ```
-- **Deterministic zero-LLM execution (`<20 ms` even while locked):**
-  - Parses `amountText` (handling locale currency symbols/decimals like `"$5.75"`, `"12,50 €"`, `"£9.99"`, `"₹450.00"` against `currencyCode` or `PrimaryCurrencySettings`; routes ambiguous foreign symbols cleanly to Review).
-  - Resolves `cardOrPassName` via `wallet_pass:<normalized_name>` alias in `GroundedAccountResolver`:
-    - First tap with a new Apple Pay card creates an atomic `Needs Review` item pre-populated with Amount, Merchant, and Card Name so the user maps `"Axis Magnus"` / `"Chase Sapphire"` to an owned `Account` once.
-    - Subsequent taps **persist immediately in the background without waiting for foreground LLM drain**—and participate in `CrossSourceReconciler` so a bank SMS or bank push arriving seconds later links as secondary evidence instead of duplicating!
-
-#### [MODIFY] [ImportTransactionAlertIntent.swift](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/PocketFinancer/Intents/ImportTransactionAlertIntent.swift) & [AlertSourceIdentity.swift](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/PocketFinancer/Domain/AlertSourceIdentity.swift)
-- Add optional `@Parameter(title: "Notification Title") var title: String?` alongside existing `body`, `sender`, `receivedAt`, and `sourceApplication` so **iOS 26 Shortcuts `Notification` triggers** can pass `Shortcut Input → Title`, `Body`, and `App Name` cleanly without manual string concatenation by the user!
-- Canonicalize `sourceApplication + title + body` into the `[App: ...]\n<Title>\n<Body>` format matching `pocketfinancer.alert-extractor-input/2`.
-- Keep the 15-second overlapping-Shortcut deduplication digest in `AlertSourceIdentity` for same-channel overlapping keyword triggers, while delegating cross-channel pairing (e.g. Apple Pay `Transaction` trigger + iOS 26 `Notification` / `Message` trigger) to `CrossSourceReconciler`.
-
-#### [MODIFY] `PocketFinancer/Services/SmsProcessing/` (Apple FM `alert-pipeline/2` Parity & `AlertExtracting` Protocol)
-- Introduce a clean, runtime-agnostic `AlertExtracting` protocol (wrapping `FoundationSmsExtractor`) so future local GGUF/MLX engines can plug in without touching coordinator or store logic.
-- Sync `alert-pipeline/2` assets into `PocketFinancer/Resources/SmsProcessing/` via `sync_native_assets.py --target ios`.
-- Update `FlatSmsExtraction` projection, `SmsPrefilter`, `CurrencyProfileRegistry`, `SmsExtractorValidator`, `SmsExtractorNormalizer`, `GroundedAccountResolver`, and `SmsProcessingStore` to full parity with Stage 1A (`account: null` support, 4-tier account resolution, `CrossSourceReconciler`, comma-decimal & 33-currency support).
-
-#### [MODIFY] [PocketFinancerSchema.swift](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/PocketFinancer/Data/PocketFinancerSchema.swift) & [Models.swift](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/PocketFinancer/Data/Models.swift) (`V7 → V8`)
-- Add `PocketFinancerSchemaV8` with a lightweight migration stage `V7 → V8` (preserving `V1..V7` untouched for `SchemaMigrationTests`):
-  - Add optional/defaulted fields on `InboxAlert` (`sourceChannelRawValue: String = "sms"`, `title: String? = nil`) and `Transaction` (`accountResolutionStateRawValue: String = "resolved"`, `sourceChannelSummary: String? = nil`).
-  - Add `MonitoredAppPolicy` (`@Model`) and `TransactionLinkedAlert` (`@Model`) models for per-app binding modes (`SINGLE_BOUND_ACCOUNT`, `UNASSIGNED_AUTO_LEDGER`, `MULTI_ACCOUNT_REQUIRE_REVIEW`) and multi-source receipt evidence.
-
-#### [MODIFY] iOS UI & Setup Guides ([shortcuts-setup.md](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/docs/shortcuts-setup.md))
-- Add **3 guided setup cards** in Onboarding & Settings (`Automation Setup`):
-  1. **Apple Pay (In-Store NFC Taps):** 4-step `Wallet / Transaction` → `Run Immediately` → `Import Wallet Transaction` setup.
-  2. **App Notifications (iOS 26+ — UPI Apps, Bank Apps, Online Apple Pay, Gmail/Mail):** Step-by-step `Notification` trigger → `Run Immediately` → `Import Transaction Alert` (mapping `App`, `Title`, `Body`).
-  3. **Bank SMS (`Message` Trigger):** Existing setup retained as optional companion channel.
-- Add fast **`+` Manual Transaction Sheet** (matching Android Rams Counterbalance parity) alongside Manual Alert Import, plus 1-tap inline `Assign Account` pill on `Unassigned` UPI rows and multi-source evidence cards in `VerifiedLedgerReceiptSheet`.
+#### [MODIFY] [PocketFinancerSchema.swift](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/PocketFinancer/Data/PocketFinancerSchema.swift) (`V7 → V8`), Services, & SwiftUI Views
+- Add `PocketFinancerSchemaV8` lightweight migration (`sourceChannelRawValue`, `accountKindRawValue`, and `TransactionLinkedAlert` model for multi-source local evidence cards), keeping `V1..V7` untouched.
+- Sync `alert-pipeline/2` assets via `sync_native_assets.py --target ios` and update `FoundationSmsExtractor` (behind a runtime-agnostic `AlertExtracting` protocol), `SmsExtractorValidator`, `GroundedAccountResolver` (auto-account creation + payment-app account fallback), and `SmsProcessingStore` (4-signal `CrossSourceMerger`).
+- Rename `Merchant` → **`Counterparty`** across `TransactionsView`, `MonthlyStatementSheet`, `VerifiedLedgerReceiptSheet`, [`UnifiedGroundedEditorSheet.swift`](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/PocketFinancer/Features/Transactions/UnifiedGroundedEditorSheet.swift), and `ManualAlertImportView`.
+- Add **Accounts Rename & Merge** view in Settings (so an iOS user can merge Apple Pay's `"Chase Sapphire"` pass account with `"Chase ··1234"` from notifications/SMS in 2 taps), fast **`+` Manual Transaction Sheet**, delayed-duplicate 1-tap Merge banner in Review, and visual in-app setup guides for **Apple Pay**, **iOS 26 App Notifications**, and **Optional Bank SMS** (updating [`shortcuts-setup.md`](file:///Users/toji/Projects/pocket-financer/pocket-financer-ios/docs/shortcuts-setup.md)).
 
 ---
 
-### Stage 2: `pocket-financer-intelligence` — Global Notification Dataset Research & Tiny SLM Fine-Tuning
+### Stage 2: `pocket-financer-intelligence` — Deep Notification Dataset Research & Tiny SLM Fine-Tuning
 
-Executed **after** Stage 1 ships and baseline metrics from `Qwen3-0.6B Q4_K_M` and `Apple Foundation Models` on `global-alerts-v1` are recorded, so training targets real measured gaps rather than guesses.
+Executed once Stage 1 is running and baseline accuracy of `Qwen3-0.6B Q4_K_M` and `Apple Foundation Models` on `global-alerts-v1` is measured:
 
-#### [NEW] `docs/NOTIFICATION_TAXONOMY.md` & `src/pocketfinancer_sms/dataset/`
-1. **Deep Multi-Region Notification Format Taxonomy:**
-   - Research and catalog real `packageName` / bundle names, `title`, `text`, `bigText`, and `MessagingStyle` templates across **40+ priority apps**:
-     - **India:** GPay, PhonePe, Paytm, BHIM, Cred, Amazon Pay, HDFC/ICICI/SBI/Axis/Kotak/OneCard bank pushes, and Gmail/Outlook bank email snippets.
-     - **US / Canada:** Google Wallet, Samsung Wallet, Apple Wallet notifications, Chase, Amex, Capital One, Citi, BofA, Discover, Wealthsimple, TD, Venmo, Cash App, PayPal, Zelle.
-     - **UK / EU / APAC:** Monzo, Revolut, Starling, N26, Wise, Bunq, Barclays, HSBC, ING, Swish, Bizum, DBS/PayNow, CommBank, Up, Nubank/Pix.
-   - Catalog **all hard-negative families** per app category: card declines, insufficient funds, P2P collect/payment requests, pre-auth holds (`$1.00`), upcoming bill/autopay reminders, reward/cashback points promos, FX rate alerts, OTPs, grouped summaries, and truncated Gmail greetings.
-2. **Schema-Validated Disjoint Synthetic Corpus + Local Real-Trace Sanity Set:**
-   - Build deterministic generator + LLM phrasing diversification scripts producing `100%` synthetic merchants/amounts/suffixes validated through `validate_canonical_label_v2` and `project_extractor_target(...)`.
-   - Enforce **template-component-disjoint** and **held-out unseen-app** splits (`annotation_training`, `annotation_development`, `protected_test`, `unseen_app_holdout`) so accuracy reflects true zero-shot generalization to a regional bank the model never saw during training.
-   - Pair with a small (~50–100 item) **strictly local, git-ignored real-device trace sanity cohort** (captured via Pocket Financer's local encrypted trace export on your own devices) evaluated solely via aggregate counts/metrics per [`AGENTS.md`](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/AGENTS.md#L55-L60).
-3. **Model-Agnostic QLoRA Fine-Tuning & GGUF Export (`src/pocketfinancer_sms/training/`):**
-   - Declarative training pipeline targeting compact architectures (`Qwen3-0.6B` and sub-500M candidates like `Gemma-3-270M` / `SmolLM2-360M` / `Qwen2.5-0.5B`) exported to GGUF (`Q4_K_M` ~`180–380 MB` and `Q8_0`).
-   - Promotion gate in `evaluate-extractor`: a fine-tuned candidate replaces `DEFAULT_ONBOARDING_SLM` on Android only if it beats prompted `Qwen3-0.6B Q4_K_M` on **both** `unseen_app_holdout` F1/exact-match and false-positive (`none → posted`) suppression while keeping 0 schema/span hallucinations.
+1. **Deep Online Notification Taxonomy (`docs/NOTIFICATION_TAXONOMY.md`):** Catalog exact `packageName`, `title`, `text`, and `bigText` templates + hard negatives (declines, collect requests, `$1` pre-auth holds, autopay reminders, reward points, dual-currency FX lines, truncated Gmail snippets) across 40+ Indian and global UPI, Wallet, Neobank, Bank, P2P, and Mail apps.
+2. **Disjoint Synthetic Corpus + Local Device Sanity Cohort (`src/pocketfinancer_sms/dataset/`):** Generate schema-validated (`CanonicalLabelV2` → `project_extractor_target`) synthetic datasets with strict **template-component-disjoint** and **unseen-app holdout** pools, paired with a small local-only encrypted device trace sanity set (~50–100 alerts, evaluated strictly via aggregate counts per [`AGENTS.md`](file:///Users/toji/Projects/pocket-financer/pocket-financer-intelligence/AGENTS.md)).
+3. **Model-Agnostic QLoRA Fine-Tuning & GGUF Quantization (`src/pocketfinancer_sms/training/`):** Train and quantize compact ~200–380 MB `Q4_K_M` GGUF candidates (`Qwen3-0.6B` and sub-500M architectures), promoting a fine-tuned model only when it outperforms prompted `Qwen3-0.6B Q4_K_M` on unseen-app holdouts with zero hallucinated spans.
 
 ---
 
@@ -325,7 +275,7 @@ Executed **after** Stage 1 ships and baseline metrics from `Qwen3-0.6B Q4_K_M` a
 
 ### Automated Tests
 
-1. **`pocket-financer-intelligence` (Python 3.11 verification gate):**
+1. **`pocket-financer-intelligence`:**
    ```bash
    cd /Users/toji/Projects/pocket-financer/pocket-financer-intelligence
    python scripts/check_repo_safety.py
@@ -334,9 +284,9 @@ Executed **after** Stage 1 ships and baseline metrics from `Qwen3-0.6B Q4_K_M` a
    python -m ruff check --select E4,E7,E9,F src scripts tests
    python -m pytest -v
    ```
-   - New unit & golden tests covering: comma-decimal/33-currency `parse_money`, nullable `account` validation, wallet-header direction grounding, 4-tier `resolve_account`, `CrossSourceReconciler` (all arrival orders, 1-to-1 slot consumption on back-to-back identical amounts, DPAN/wallet-pass linking, delayed email upgrade of `Unassigned` UPI rows), and `global-alerts-v1` benchmark runner.
+   - Tests for: 33-currency + comma-decimal + dual-currency FX `parse_money` / span rules, nullable `account` + `[App]` span grounding, auto-account creation & `payment_app → bank_account` upgrade precedence, human-edited field lock preservation during late cross-source enrichment, and all 4 deduplication signals (`7-day UTR match`, `4-hour delayed SMS with embedded timestamp`, `≤5m Wallet+Bank pair`, `12-hour counterparty-corroborated pair`, `ambiguous delayed Review prompt`, and `2 back-to-back identical purchases kept separate`).
 
-2. **`pocket-financer-android` (Gradle unit, manifest/lint, instrumented compile & debug APK):**
+2. **`pocket-financer-android`:**
    ```bash
    cd /Users/toji/Projects/pocket-financer/pocket-financer-android
    ./gradlew testDebugUnitTest --no-daemon --stacktrace
@@ -344,9 +294,9 @@ Executed **after** Stage 1 ships and baseline metrics from `Qwen3-0.6B Q4_K_M` a
    ./gradlew lintDebug --no-daemon --stacktrace
    ./gradlew :app:assembleDebug --no-daemon --stacktrace
    ```
-   - New unit/Robolectric/Room tests for: `RoomMigration9To10Test`, `FinancialNotificationListenerServiceTest` (`FLAG_GROUP_SUMMARY`, `EXTRA_BIG_TEXT`, `MessagingStyle`, Android 15/16 redacted placeholder drop, in-place update debounce, strict non-allowlisted package drop), `CrossSourceReconcilerStoreTest` (GPay notification + HDFC SMS/Gmail enrichment in both orders), and merged-manifest assertion verifying **`QUERY_ALL_PACKAGES` is absent**.
+   - Tests for: `RoomMigration9To10Test`, `FinancialNotificationListenerServiceTest` (self-package drop, erase-in-progress fence drop, non-allowlisted drop, `FLAG_GROUP_SUMMARY` drop, `EXTRA_BIG_TEXT` / `MessagingStyle` extraction, Android 15/16 sensitive-redaction detection, in-place update debounce, `getActiveNotifications()` harvest on `Sync` when SMS is off, Airplane-Mode burst prefilter before `SlmRuntime` lease), `ModelDownloadServiceTest` (`StatFs` disk-headroom check, system progress notification updates, background survival across ViewModel clear, inline `Cancel` action), multi-source delete tombstone permanence across 7-day SMS resync, zero-SMS global mode health tests, and merged-manifest check asserting **`QUERY_ALL_PACKAGES` is absent** and **`directBootAware` is false**.
 
-3. **`pocket-financer-ios` (Swift format, build, unit/migration tests & asset sync check):**
+3. **`pocket-financer-ios`:**
    ```bash
    cd /Users/toji/Projects/pocket-financer/pocket-financer-ios
    scripts/format.sh --lint
@@ -354,15 +304,14 @@ Executed **after** Stage 1 ships and baseline metrics from `Qwen3-0.6B Q4_K_M` a
    scripts/test.sh
    python ../pocket-financer-intelligence/scripts/sync_native_assets.py --check --target ios
    ```
-   - New XCTest / Swift Testing suites for: `SchemaMigrationV7ToV8Tests`, `ImportWalletTransactionIntentTests` (Apple Pay locale currency parsing, first-tap Review alias creation, second-tap background auto-save, cross-source dedup against subsequent SMS/Notification), `NotificationShortcutIngestionTests` (`title + body + sourceApplication` canonicalization, `UNASSIGNED_AUTO_LEDGER` vs `SINGLE_BOUND_ACCOUNT`), and CI grep check confirming zero `URLSession` / `Network` / `CloudKit` imports.
+   - Tests for: `SchemaMigrationV7ToV8Tests`, `ImportWalletTransactionIntentTests` (Apple Pay currency symbols, `"0"` quirk rejection, BFU `localStoreUnavailable` fail-closed handling, auto-account creation, cross-source merge with delayed SMS/notification), `NotificationShortcutIngestionTests` (self-app `"Pocket Financer"` loop rejection, `[App]\nTitle\nBody` grounding in `UnifiedGroundedEditorSheet`), multi-source delete tombstone permanence, Account merge tests, lock-screen Live Activity / notification privacy assertions, and CI check verifying zero `URLSession` / `Network` / `CloudKit` imports.
 
 ### Manual Verification
 
-1. **Physical Android 15/16 Phone Validation:**
-   - Verify onboarding allows enabling **Notification Access only**, **SMS only**, or **Both**, with clear prominent disclosures and allowlist selection.
-   - Trigger synthetic `< ₹500` UPI notifications (digit-less `"Paid ₹45 to Chaayos"`): verify instant auto-save to Heatmap/Timeline as `Unassigned (via GPay)`, then trigger a synthetic Gmail/Bank push `"Rs. 45.00 debited from A/c XX4821"` 30 seconds later and verify the existing transaction **upgrades in place to `HDFC ··4821`** with both evidence cards attached and zero duplicate entries.
-   - Trigger two genuine back-to-back `₹40` GPay notifications 20 seconds apart: verify **both** persist as distinct `₹40` transactions (never falsely merged).
-   - Test a 1:1 neobank notification (`Monzo` `"☕ £3.50 at Pret"`): bind once in Review, then send a second notification and verify 0-tap auto-save to the `Monzo` account.
-2. **Physical iPhone (iOS 26+, Apple Intelligence Enabled) Validation:**
-   - Configure the **Wallet `Transaction`** Shortcut (`Run Immediately` → `Import Wallet Transaction`) and perform an NFC Apple Pay tap while locked: verify `<1s` background persistence without opening the app.
-   - Configure the **iOS 26 `Notification`** Shortcut (`Run Immediately` → `Import Transaction Alert` with `App`, `Title`, `Body`) for a UPI/banking/Wallet app, lock the phone, receive a push notification, and verify durable SwiftData admission + foreground Apple FM extraction and cross-source linking with the Wallet tap / SMS.
+1. **Android Physical Device (Global Mode & India Dual Mode):**
+   - **Global Mode (SMS Off):** Complete onboarding enabling *only* App Notifications; verify `ModelDownloadService` shows live `% / MB / speed / Cancel` in the Android notification shade even when switching apps; verify Home shows zero SMS warnings; send synthetic Google Wallet (`$5.75`) + Chase (`$5.75 · card 1234`) notifications 10s apart and confirm 1 merged transaction (`Counterparty: Starbucks`, `Account: Chase ··1234`) with both local evidence cards and live token streaming in `LiveEngineInspectorSheet`.
+   - **India Mode (`< ₹500` UPI & Delayed SMS):** Send digit-less GPay notification (`"Paid ₹45 to Sharma Tea"`) → verify instant auto-save with `Counterparty: Sharma Tea`, `Account: Google Pay`; send delayed HDFC SMS 2 hours later carrying `"14:02"` timestamp or matching UPI Ref + `A/c XX4821` → verify automatic upgrade to `Account: HDFC ··4821` with zero duplicate entry.
+   - **4-Field Tap-Word Grounded Editor:** Open `Edit` on a notification-backed transaction and verify tapping `[Google Pay]`, `₹45`, `Paid`, and `Sharma Tea` highlights and updates `Account`, `Amount`, `Direction`, and `Counterparty` identically to SMS.
+2. **iOS 26+ Physical iPhone (Apple Pay + Notification Shortcuts):**
+   - Tap Apple Pay with phone locked (`Transaction` Shortcut → `Import Wallet Transaction`): verify instant background ledger save (`Account: <Card Name>`, `Counterparty: <Merchant>`).
+   - Receive a banking/UPI/Wallet push notification (`Notification` Shortcut → `Import Transaction Alert`): verify background SwiftData enqueue, Live Activity / stage transparency on foreground Apple FM drain, and Account Merge in Settings (`"<Apple Pay Card Name>"` + `"Bank ··1234"`).
